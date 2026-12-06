@@ -660,6 +660,17 @@ std::string remoteAddress(int sock, const HeaderParams& headers);
 
 std::pair<size_t, size_t> getMainQuery(const std::string& query);
 
+std::string buildGeometryProbeQuery(const std::string& query);
+
+std::string detectGeometryObjectColumn(
+    const std::string& backendUrl,
+    const std::string& query,
+    const std::string& remoteAddr);
+
+std::string buildGeometryExportQuery(
+    const std::string& query,
+    const std::string& objectColumn);
+
 void performCurlRequest(const std::string& url, const std::string& postFields,
                         const std::string& acceptHeader,
                         const std::string& xRealIP,

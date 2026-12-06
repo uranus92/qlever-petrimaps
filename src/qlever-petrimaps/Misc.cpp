@@ -10,15 +10,13 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <chrono>
-#include <cstdio>
 #include <cctype>
 #include <cmath>
 #include <cstring>
 #include <exception>
-#include <fstream>
 #include <iomanip>
 #include <map>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -1109,6 +1107,8 @@ void requestOsmBatch(const std::string& backendUrl,
     for (size_t attempt = 1; ; ++attempt) {
       try {
         petrimaps::RequestReader reader(backendUrl, 0, 0, 0, 0);
+        LOG(INFO) << "[OSM EXPORT] " << kind << " batch " << batchNumber
+                  << " QLever query (attempt " << attempt << "):\n" << query;
         reader.requestRows(query, [collector](const char* data, size_t size) {
           collector->parse(data, size);
         }, remoteAddr);
@@ -3481,7 +3481,7 @@ void exportQleverTsvToOsmXml(const std::string& backendUrl,
 
   RequestReader reader(backendUrl, 0, 0, 0, 0);
 
-  LOG(INFO) << "[OSM EXPORT] Fetching root relation IDs";
+  LOG(INFO) << "[OSM EXPORT] Fetching geometry-based query results";
 
   reader.requestRows(
       query,
@@ -3490,7 +3490,7 @@ void exportQleverTsvToOsmXml(const std::string& backendUrl,
       },
       remoteAddr);
 
-  LOG(INFO) << "[OSM EXPORT] Finished fetching root relation IDs";
+  LOG(INFO) << "[OSM EXPORT] Finished fetching geometry-based query results";
 
   exporter.finish();
 }
@@ -3630,6 +3630,7 @@ OsmSourcePrimitiveRoots readSourcePrimitiveRootsFromQleverQuery(
   RequestReader requestReader(backendUrl, 0, 0, 0, 0);
 
   LOG(INFO) << "[OSM EXPORT] Fetching source primitive roots";
+  LOG(INFO) << "[OSM EXPORT] Root QLever query:\n" << query;
 
   requestReader.requestRows(
       query,
@@ -3695,7 +3696,7 @@ static OsmPrimitiveStore readFixedOsmTsvFromQlever(
   RequestReader requestReader(backendUrl, 0, 0, 0, 0);
 
   LOG(INFO) << "[OSM EXPORT] Fetching fixed source-object TSV";
-  // LOG(INFO) << "[OSM EXPORT] Fixed source-object query:\n" << query;
+  LOG(INFO) << "[OSM EXPORT] Fixed source-object QLever query:\n" << query;
 
   requestReader.requestRows(
       query,
@@ -4351,4 +4352,195 @@ std::pair<size_t, size_t> petrimaps::getMainQuery(const std::string& q) {
 
   if (start == std::string::npos) return {std::string::npos, std::string::npos};
   return {start, end};
+}
+
+// _____________________________________________________________________________
+std::string petrimaps::buildGeometryProbeQuery(
+    const std::string& query) {
+  const auto range = getMainQuery(query);
+
+  if (range.first == std::string::npos) {
+    throw std::invalid_argument(
+        "Geometry-based export requires a SELECT query.");
+  }
+
+  const std::string prologue = query.substr(0, range.first);
+
+  const std::string mainQuery =
+      query.substr(range.first, range.second - range.first);
+
+  return prologue +
+         "\nSELECT * WHERE {\n"
+         "  {\n" +
+         mainQuery +
+         "\n  }\n"
+         "}\n"
+         "LIMIT 1\n";
+}
+
+namespace {
+
+bool isOsmObjectIri(const std::string& value) {
+  static const std::regex pattern(
+      R"(^<https?://www\.(openstreetmap|openhistoricalmap)\.org/(node|way|relation)/[0-9]+>$)");
+
+  return std::regex_match(value, pattern);
+}
+
+}  // namespace
+
+// _____________________________________________________________________________
+std::string petrimaps::detectGeometryObjectColumn(
+    const std::string& backendUrl,
+    const std::string& query,
+    const std::string& remoteAddr) {
+  const auto probeQuery = buildGeometryProbeQuery(query);
+
+  LOG(INFO) << "[OSM EXPORT] Geometry probe QLever query:\n"
+            << probeQuery;
+
+  std::vector<std::string> columns;
+  std::vector<std::string> firstRow;
+  bool hasHeader = false;
+  bool hasRow = false;
+
+  TsvStreamReader tsvReader(
+      [&](const std::vector<std::string>& header) {
+          columns = header;
+          hasHeader = true;
+      },
+      [&](const std::vector<std::string>& row) {
+        if (!hasRow) {
+          firstRow = row;
+          hasRow = true;
+        }
+      });
+  RequestReader requestReader(backendUrl, 0, 0, 0, 0);
+
+  requestReader.requestRows(
+      probeQuery,
+      [&](const char* data, size_t size) {
+        tsvReader.parse(data, size);
+      },
+      remoteAddr);
+
+  tsvReader.finish();
+
+  if (!hasHeader) {
+    throw std::runtime_error(
+        "Geometry probe returned no TSV header.");
+  }
+
+  bool hasGeometryColumn = false;
+  bool hasOsmIdColumn = false;
+
+  for (const auto& column : columns) {
+    const auto name = normalizeSparqlResultColumn(column);
+
+    if (name == "hasgeometry") {
+      hasGeometryColumn = true;
+    }
+
+    if (name == "osm_id") {
+      hasOsmIdColumn = true;
+    }
+  }
+
+  if (!hasGeometryColumn) {
+    throw std::runtime_error(
+        "Geometry-based export requires a ?hasgeometry result column.");
+  }
+
+  if (hasOsmIdColumn) {
+    return "?osm_id";
+  }
+
+  if (!hasRow) {
+    throw std::runtime_error(
+        "Cannot detect an OSM object column: "
+        "the query returned no rows. "
+        "Return the object URI as ?osm_id.");
+  }
+
+  if (firstRow.size() != columns.size()) {
+    throw std::runtime_error(
+        "Geometry probe returned a row with an unexpected column count.");
+  }
+
+  std::vector<std::string> candidates;
+
+  for (size_t i = 0; i < columns.size(); ++i) {
+    if (isOsmObjectIri(firstRow[i])) {
+      candidates.push_back(columns[i]);
+    }
+  }
+
+  if (candidates.empty()) {
+    throw std::runtime_error(
+        "Could not detect an OSM object column from the first row. "
+        "Return the object URI as ?osm_id.");
+  }
+
+  if (candidates.size() > 1) {
+    throw std::runtime_error(
+        "Multiple OSM object URI columns were found. "
+        "Return the intended object URI as ?osm_id.");
+  }
+
+  const std::string column =
+      normalizeSparqlResultColumn(candidates.front());
+
+  static const std::regex supportedVariableName(
+      R"(^[A-Za-z_][A-Za-z0-9_]*$)");
+
+  if (!std::regex_match(column, supportedVariableName)) {
+    throw std::runtime_error(
+        "The detected object column has an unsupported variable name. "
+        "Return it as ?osm_id.");
+  }
+
+  LOG(INFO) << "[OSM EXPORT] Detected geometry object column: ?"
+            << column;
+
+  return "?" + column;
+}
+
+
+// _____________________________________________________________________________
+std::string petrimaps::buildGeometryExportQuery(
+    const std::string& query,
+    const std::string& objectColumn) {
+  const auto range = getMainQuery(query);
+  if (range.first == std::string::npos) {
+    throw std::invalid_argument(
+        "Geometry-based export requires a SELECT query.");
+  }
+
+  const std::string prologue = query.substr(0, range.first);
+
+  const std::string mainQuery =
+      query.substr(range.first, range.second - range.first);
+
+  const std::string objectProjection =
+      objectColumn == "?osm_id"
+          ? "?osm_id"
+          : "(" + objectColumn + " AS ?osm_id)";
+
+  return prologue +
+      "\nSELECT ?osm_id ?a ?b ?hasgeometry WHERE {\n"
+      "  {\n"
+      "    SELECT " + objectProjection + " ?hasgeometry WHERE {\n"
+      "      {\n" +
+      mainQuery +
+      "\n      }\n"
+      "    }\n"
+      "  }\n"
+      "  ?osm_id ?a ?b .\n"
+      "  FILTER(\n"
+      "    STRSTARTS(STR(?a), "
+      "\"https://www.openstreetmap.org/wiki/Key:\") &&\n"
+      "    ?a != <https://www.openstreetmap.org/wiki/Key:type>\n"
+      "  )\n"
+      "}\n"
+      "ORDER BY ?osm_id\n";
 }

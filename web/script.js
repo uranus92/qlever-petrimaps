@@ -17,7 +17,6 @@ if (urlParams["cfg"]) {
 }
 
 let query = urlParams["query"] || requestConfig["query"];
-let exportQuery = requestConfig["exportQuery"] || query;
 let fixedSourceTsvExportQuery =
     requestConfig["fixedSourceTsvExportQuery"] || "";
 let sourcePrimitivesExportQuery =
@@ -513,14 +512,14 @@ function updateOsmDownloadButtonState() {
     ).value;
 
     document.getElementById("osm-download-pbf").disabled =
-        selectedMode === "fast";
+        selectedMode === "geometry";
 }
 
 function showOsmDialog() {
     document.getElementById("tile-modal").style.display = "none";
-    const fastMode = document.getElementById("osm-fast-mode");
+    const geometryMode = document.getElementById("osm-geometry-mode");
     const preserveMode = document.getElementById("osm-preserve-mode");
-    const fastCard = document.getElementById("osm-fast-card");
+    const geometryCard = document.getElementById("osm-geometry-card");
     const preserveCard = document.getElementById("osm-preserve-card");
 
     const fixedMode = document.getElementById("osm-fixed-mode");
@@ -532,21 +531,21 @@ function showOsmDialog() {
     fixedMode.disabled = !fixedAvailable;
     fixedCard.classList.toggle("is-disabled", !fixedAvailable);
 
-    const fastAvailable = Boolean(qleverBackend && exportQuery);
+    const geometryAvailable = Boolean(qleverBackend && query);
     const preserveAvailable =
         Boolean(qleverBackend && preserveExportQuery);
 
-    fastMode.disabled = !fastAvailable;
+    geometryMode.disabled = !geometryAvailable;
     preserveMode.disabled = !preserveAvailable;
 
-    fastCard.classList.toggle("is-disabled", !fastAvailable);
+    geometryCard.classList.toggle("is-disabled", !geometryAvailable);
     preserveCard.classList.toggle("is-disabled", !preserveAvailable);
 
     document.getElementById("osm-preserve-unavailable").hidden =
         preserveAvailable;
 
-    if (fastAvailable) {
-        fastMode.checked = true;
+    if (geometryAvailable) {
+        geometryMode.checked = true;
     } else if (preserveAvailable) {
         preserveMode.checked = true;
     } else if (fixedAvailable) {
@@ -569,10 +568,10 @@ function selectedOsmExportConfig(fixedOutputFormat) {
         'input[name="osm-export-mode"]:checked'
     ).value;
 
-    if (selectedMode === "fast") {
+    if (selectedMode === "geometry") {
         return {
             input_format: "geometry-tsv",
-            query: exportQuery
+            query: query
         };
     }
 
@@ -671,7 +670,7 @@ document.getElementById("osm-download-pbf").onclick = function() {
     );
 };
 
-document.getElementById("osm-fast-mode").onchange =
+document.getElementById("osm-geometry-mode").onchange =
     updateOsmDownloadButtonState;
 
 document.getElementById("osm-preserve-mode").onchange =

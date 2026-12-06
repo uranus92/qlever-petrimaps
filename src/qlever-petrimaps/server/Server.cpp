@@ -2471,8 +2471,17 @@ util::http::Answer Server::handleOsmExportReq(
 
   try {
     if (inputFormat == "geometry-tsv") {
+      const auto objectColumn =
+          detectGeometryObjectColumn(backend, query, remoteAddr);
+
+      const auto exportQuery = 
+          buildGeometryExportQuery(query, objectColumn);
+
+      LOG(INFO) << "[OSM EXPORT] Geometry-based QLever query:\n"
+                << exportQuery;
+
       exportQleverTsvToOsmXmlFile(
-        backend, query, tempPath, remoteAddr);
+        backend, exportQuery, tempPath, remoteAddr);
     } else if (inputFormat == "relation-tsv") {
       exportQleverRelationTsvToOsmXmlFile(
           backend, query, tempPath, remoteAddr);
